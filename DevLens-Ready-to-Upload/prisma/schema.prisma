@@ -1,0 +1,241 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum MembershipRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum OAuthProvider {
+  GITHUB
+}
+
+enum SyncStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+enum AnalysisStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum FindingSeverity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  INFO
+}
+
+enum FindingStatus {
+  OPEN
+  RESOLVED
+  ACCEPTED
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  name         String?
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  memberships  Membership[]
+  accounts     OAuthAccount[]
+  sessions     Session[]
+  @@index([createdAt])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, expiresAt])
+}
+
+model OAuthAccount {
+  id             String        @id @default(cuid())
+  userId         String
+  provider       OAuthProvider
+  providerUserId String
+  accessToken    String
+  scopes         String[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@unique([provider, providerUserId])
+  @@unique([userId, provider])
+}
+
+model Workspace {
+  id          String       @id @default(cuid())
+  name        String
+  slug        String       @unique
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  memberships Membership[]
+  projects    Project[]
+}
+
+model Membership {
+  id          String         @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        MembershipRole @default(MEMBER)
+  createdAt   DateTime       @default(now())
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@unique([userId, workspaceId])
+  @@index([workspaceId, role])
+}
+
+model Project {
+  id          String       @id @default(cuid())
+  workspaceId String
+  name        String
+  fullName    String
+  providerId  String
+  private     Boolean      @default(false)
+  defaultBranch String     @default("main")
+  description String?
+  archived    Boolean      @default(false)
+  lastSyncedAt DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  issues      Issue[]
+  pullRequests PullRequest[]
+  syncRuns    SyncRun[]
+  analyses    AnalysisRun[]
+  findings    Finding[]
+  @@unique([workspaceId, providerId])
+  @@index([workspaceId, updatedAt])
+}
+
+model Issue {
+  id          String   @id @default(cuid())
+  projectId   String
+  providerId  String
+  number      Int
+  title       String
+  state       String
+  labels      String[]
+  author      String?
+  url         String
+  openedAt    DateTime
+  closedAt    DateTime?
+  updatedAt   DateTime @updatedAt
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  @@unique([projectId, providerId])
+  @@index([projectId, state, openedAt])
+}
+
+model PullRequest {
+  id          String   @id @default(cuid())
+  projectId   String
+  providerId  String
+  number      Int
+  title       String
+  state       String
+  author      String?
+  url         String
+  additions   Int      @default(0)
+  deletions   Int      @default(0)
+  openedAt    DateTime
+  mergedAt    DateTime?
+  closedAt    DateTime?
+  updatedAt   DateTime @updatedAt
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  @@unique([projectId, providerId])
+  @@index([projectId, state, openedAt])
+}
+
+model SyncRun {
+  id        String     @id @default(cuid())
+  projectId String
+  status    SyncStatus @default(QUEUED)
+  kind      String
+  error     String?
+  startedAt DateTime?
+  finishedAt DateTime?
+  createdAt DateTime   @default(now())
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  @@index([projectId, createdAt])
+}
+
+model OAuthState {
+  id        String   @id @default(cuid())
+  stateHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([expiresAt])
+}
+
+model WebhookEvent {
+  id          String   @id @default(cuid())
+  provider    String
+  deliveryId  String   @unique
+  event       String
+  receivedAt  DateTime @default(now())
+  processedAt DateTime?
+  @@index([event, receivedAt])
+}
+
+model AnalysisRun {
+  id             String        @id @default(cuid())
+  projectId      String
+  status         AnalysisStatus @default(QUEUED)
+  branch         String
+  commitSha      String?
+  totalFiles     Int           @default(0)
+  scannedFiles   Int           @default(0)
+  createdAt      DateTime      @default(now())
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  error           String?
+  project         Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  findings        Finding[]
+  @@index([projectId, createdAt])
+  @@index([projectId, status])
+}
+
+model Finding {
+  id            String          @id @default(cuid())
+  projectId     String
+  analysisRunId String
+  fingerprint   String
+  ruleId        String
+  category      String
+  severity      FindingSeverity
+  status        FindingStatus    @default(OPEN)
+  confidence    String
+  title         String
+  message       String
+  remediation   String
+  filePath      String?
+  startLine     Int?
+  endLine       Int?
+  referenceUrl  String?
+  createdAt     DateTime         @default(now())
+  project       Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  analysisRun   AnalysisRun      @relation(fields: [analysisRunId], references: [id], onDelete: Cascade)
+  @@unique([analysisRunId, fingerprint])
+  @@index([projectId, status, severity])
+  @@index([analysisRunId, severity])
+}

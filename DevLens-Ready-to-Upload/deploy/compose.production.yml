@@ -1,0 +1,73 @@
+services:
+  migrate:
+    image: devlens-migrate:${DEVLENS_TAG:-release}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: migration
+    env_file:
+      - .env.production
+    profiles: [release]
+    restart: "no"
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+
+  api:
+    image: devlens:${DEVLENS_TAG:-release}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: runtime
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4000
+    ports:
+      - 127.0.0.1:${PORT:-4000}:4000
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  worker:
+    image: devlens:${DEVLENS_TAG:-release}
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+    command: [node, dist/worker.js]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 768M
