@@ -71,16 +71,33 @@ const routes: FastifyPluginAsync = async app => {
     if (!record || record.expiresAt <= now) throw new HttpError(400, 'OAUTH_STATE_INVALID', 'Authorization expired. Please try connecting again.');
     const consumed = await app.prisma.oAuthState.deleteMany({ where: { id: record.id, expiresAt: { gt: now } } });
     if (consumed.count !== 1) throw new HttpError(400, 'OAUTH_STATE_INVALID', 'Authorization expired. Please try connecting again.');
-    const tokenResponse = await fetch('https://github.com/login/oauth/access_token', { method: 'POST', signal: AbortSignal.timeout(15_000), headers: { accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code: query.data.code, redirect_uri: env.GITHUB_CALLBACK_URL }) });
+    const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      signal: AbortSignal.timeout(15_000),
+      headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code: query.data.code, redirect_uri: env.GITHUB_CALLBACK_URL }).toString()
+    });
     if (!tokenResponse.ok) throw new HttpError(502, 'GITHUB_OAUTH_FAILED', 'Could not exchange GitHub authorization.');
-    const tokenData = z.object({ access_token: z.string(), scope: z.string().optional(), error: z.string().optional() }).safeParse(await tokenResponse.json());
-    if (!tokenData.success || tokenData.data.error || !tokenData.data.access_token) throw new HttpError(502, 'GITHUB_OAUTH_FAILED', 'GitHub did not return an access token.');
-    const gh = await fetch('https://api.github.com/user', { signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${tokenData.data.access_token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+    const tokenData = z.object({ access_token: z.string().optional(), scope: z.string().optional(), error: z.string().optional() }).safeParse(await tokenResponse.json());
+    if (!tokenData.success) throw new HttpError(502, 'GITHUB_OAUTH_FAILED', 'GitHub returned an unreadable token response.');
+    const accessToken = tokenData.data.access_token;
+    if (tokenData.data.error || !accessToken) {
+      const providerError = tokenData.data.error ?? 'missing_access_token';
+      request.log.warn({ providerError }, 'GitHub OAuth token exchange was rejected');
+      const messages: Record<string, string> = {
+        incorrect_client_credentials: 'GitHub rejected the Client ID or Client Secret. Check that both values in Render belong to the same OAuth App.',
+        redirect_uri_mismatch: 'The callback URL in GitHub does not exactly match this website’s callback URL.',
+        bad_verification_code: 'GitHub’s one-time authorization code expired. Start Connect GitHub again and finish promptly.',
+        unverified_user_email: 'Verify your primary email address in GitHub, then try again.'
+      };
+      throw new HttpError(502, 'GITHUB_OAUTH_FAILED', messages[providerError] ?? 'GitHub rejected the authorization. Check the Render logs for a safe error code, then try again.');
+    }
+    const gh = await fetch('https://api.github.com/user', { signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${accessToken}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
     if (!gh.ok) throw new HttpError(502, 'GITHUB_PROFILE_FAILED', 'Could not read the GitHub account.');
     const profile = z.object({ id: z.number(), login: z.string() }).parse(await gh.json());
     const linked = await app.prisma.oAuthAccount.findUnique({ where: { provider_providerUserId: { provider: 'GITHUB', providerUserId: String(profile.id) } }, select: { userId: true } });
     if (linked && linked.userId !== record.userId) throw new HttpError(409, 'GITHUB_ACCOUNT_IN_USE', 'This GitHub account is already connected to another DevLens account.');
-    await app.prisma.oAuthAccount.upsert({ where: { userId_provider: { userId: record.userId, provider: 'GITHUB' } }, create: { userId: record.userId, provider: 'GITHUB', providerUserId: String(profile.id), accessToken: encrypt(tokenData.data.access_token), scopes: (tokenData.data.scope ?? '').split(',').filter(Boolean) }, update: { providerUserId: String(profile.id), accessToken: encrypt(tokenData.data.access_token), scopes: (tokenData.data.scope ?? '').split(',').filter(Boolean) } });
+    await app.prisma.oAuthAccount.upsert({ where: { userId_provider: { userId: record.userId, provider: 'GITHUB' } }, create: { userId: record.userId, provider: 'GITHUB', providerUserId: String(profile.id), accessToken: encrypt(accessToken), scopes: (tokenData.data.scope ?? '').split(',').filter(Boolean) }, update: { providerUserId: String(profile.id), accessToken: encrypt(accessToken), scopes: (tokenData.data.scope ?? '').split(',').filter(Boolean) } });
     const url = new URL('/?github=connected', env.WEB_ORIGIN); return reply.redirect(url.toString());
   });
   app.post('/sync', { preHandler: (app as any).authenticate }, async (request, reply) => {
